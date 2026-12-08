@@ -16,4 +16,10 @@ public class CartItem {
     private String imageUrl;
     private Integer quantity;
     private String sellerId;
+
+    @Column(name = "cart_id")
+    private String cartId;
+
+    @Column(name = "restaurant_id")
+    private String restaurantId;
 }

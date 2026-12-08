@@ -4,6 +4,15 @@ target/
 !**/src/main/**/target/
 !**/src/test/**/target/
 
+### Environment & Local Secrets ###
+.env
+*.env
+!.env.example
+application-local.properties
+application-local.yml
+firebase-service-account.json
+*.log
+
 ### STS ###
 .apt_generated
 .classpath

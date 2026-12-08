@@ -1,102 +1,161 @@
 package com.example.ORACLE.S_PLATE_BACKEND.controller;
 
+import com.example.ORACLE.S_PLATE_BACKEND.common.audit.AuditService;
+import com.example.ORACLE.S_PLATE_BACKEND.common.exception.ApiException;
 import com.example.ORACLE.S_PLATE_BACKEND.entity.User;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.RoleApprovalStatus;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.RoleType;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.UserRole;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.UserRoleRepository;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.dto.UpdateProfileRequest;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.dto.UserDto;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.service.AuthService;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.service.UserAccountService;
 import com.example.ORACLE.S_PLATE_BACKEND.repository.UserRepository;
-import org.springframework.beans.factory.annotation.Autowired;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
 
-    @Autowired
-    private UserRepository userRepository;
+    private final UserRepository userRepository;
+    private final UserRoleRepository userRoleRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final AuthService authService;
+    private final UserAccountService userAccountService;
+    private final AuditService auditService;
 
-    @Autowired
-    private PasswordEncoder passwordEncoder;
+    public UserController(UserRepository userRepository,
+                          UserRoleRepository userRoleRepository,
+                          PasswordEncoder passwordEncoder,
+                          AuthService authService,
+                          UserAccountService userAccountService,
+                          AuditService auditService) {
+        this.userRepository = userRepository;
+        this.userRoleRepository = userRoleRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.authService = authService;
+        this.userAccountService = userAccountService;
+        this.auditService = auditService;
+    }
 
-    // Admin: get all users
     @GetMapping
-    public List<User> getAllUsers() {
-        return userRepository.findAll();
+    @PreAuthorize("hasRole('ADMIN')")
+    public List<UserDto> getAllUsers() {
+        return userRepository.findAll().stream()
+                .map(authService::toUserDto)
+                .toList();
     }
 
-    // Admin: get pending sellers
     @GetMapping("/pending-sellers")
-    public List<User> getPendingSellers() {
-        return userRepository.findAll().stream()
-                .filter(u -> "seller".equals(u.getRole()) && "pending".equals(u.getStatus()))
-                .collect(Collectors.toList());
+    @PreAuthorize("hasRole('ADMIN')")
+    public List<UserDto> getPendingSellers() {
+        return userAccountService.listUsers("SELLER", "PENDING");
     }
 
-    // Admin: get delivery drivers
     @GetMapping("/delivery")
-    public List<User> getDeliveryUsers() {
-        return userRepository.findAll().stream()
-                .filter(u -> "delivery".equals(u.getRole()))
-                .collect(Collectors.toList());
+    @PreAuthorize("hasRole('ADMIN')")
+    public List<UserDto> getDeliveryUsers() {
+        return userAccountService.listUsers("DELIVERY", null);
     }
 
-    // Get single user
     @GetMapping("/{id}")
-    public ResponseEntity<User> getUserById(@PathVariable String id) {
-        return userRepository.findById(id)
-                .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+    @PreAuthorize("hasRole('ADMIN') or #id == authentication.name")
+    public ResponseEntity<UserDto> getUserById(@PathVariable String id) {
+        return ResponseEntity.ok(userAccountService.getProfile(id));
     }
 
-    // Update user profile
     @PutMapping("/{id}")
-    public ResponseEntity<User> updateUser(@PathVariable String id,
-                                           @RequestBody Map<String, String> updates) {
-        return userRepository.findById(id).map(user -> {
-            if (updates.containsKey("name")) user.setName(updates.get("name"));
-            if (updates.containsKey("profileImage")) user.setProfileImage(updates.get("profileImage"));
-            if (updates.containsKey("password")) {
-                user.setPassword(passwordEncoder.encode(updates.get("password")));
-            }
-            return ResponseEntity.ok(userRepository.save(user));
-        }).orElse(ResponseEntity.notFound().build());
+    @PreAuthorize("hasRole('ADMIN') or #id == authentication.name")
+    public ResponseEntity<UserDto> updateUser(@PathVariable String id,
+                                              @RequestBody Map<String, String> updates) {
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+        if (updates.containsKey("name") && updates.get("name") != null && !updates.get("name").isBlank()) {
+            user.setName(updates.get("name").trim());
+        }
+        if (updates.containsKey("profileImage") && updates.get("profileImage") != null) {
+            user.setProfileImage(updates.get("profileImage").trim());
+        }
+        if (updates.containsKey("phone") && updates.get("phone") != null) {
+            user.setPhone(updates.get("phone").trim());
+        }
+        if (updates.containsKey("password") && updates.get("password") != null && updates.get("password").length() >= 6) {
+            user.setPassword(passwordEncoder.encode(updates.get("password")));
+        }
+        user.setUpdatedAt(Instant.now());
+        return ResponseEntity.ok(authService.toUserDto(userRepository.save(user)));
     }
 
-    // Admin: update user role
     @PutMapping("/{id}/role")
-    public ResponseEntity<User> updateUserRole(@PathVariable String id,
-                                               @RequestBody Map<String, String> body) {
-        return userRepository.findById(id).map(user -> {
-            user.setRole(body.get("role"));
-            return ResponseEntity.ok(userRepository.save(user));
-        }).orElse(ResponseEntity.notFound().build());
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<UserDto> updateUserRole(@PathVariable String id,
+                                                  @RequestBody Map<String, String> body,
+                                                  Authentication auth,
+                                                  HttpServletRequest httpRequest) {
+        RoleType roleType = RoleType.fromStringOrNull(body.get("role"));
+        if (roleType == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ROLE", "Invalid role");
+        }
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "User not found"));
+        user.setRole(roleType.legacyName());
+        user.setUpdatedAt(Instant.now());
+        userRepository.save(user);
+
+        UserRole userRole = userRoleRepository.findByUserIdAndRole(id, roleType.name())
+                .orElseGet(() -> {
+                    UserRole ur = new UserRole();
+                    ur.setUserId(id);
+                    ur.setRole(roleType.name());
+                    return ur;
+                });
+        userRole.setApprovalStatus(RoleApprovalStatus.APPROVED.name());
+        userRole.setApprovedBy(auth.getName());
+        userRole.setApprovedAt(Instant.now());
+        userRoleRepository.save(userRole);
+
+        auditService.record(auth.getName(), "ADMIN", "UPDATE_USER_ROLE", "USER", id,
+                "{\"role\":\"" + roleType.name() + "\"}", httpRequest.getRemoteAddr());
+        return ResponseEntity.ok(authService.toUserDto(user));
     }
 
-    // Admin: approve seller
     @PutMapping("/{id}/approve")
-    public ResponseEntity<User> approveSeller(@PathVariable String id) {
-        return userRepository.findById(id).map(user -> {
-            user.setStatus("approved");
-            return ResponseEntity.ok(userRepository.save(user));
-        }).orElse(ResponseEntity.notFound().build());
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<UserDto> approveSeller(@PathVariable String id,
+                                                 Authentication auth,
+                                                 HttpServletRequest httpRequest) {
+        return ResponseEntity.ok(userAccountService.approveRole(auth.getName(), id, RoleType.SELLER, true, httpRequest.getRemoteAddr()));
     }
 
-    // Admin: decline/reject seller
     @PutMapping("/{id}/decline")
-    public ResponseEntity<User> declineSeller(@PathVariable String id) {
-        return userRepository.findById(id).map(user -> {
-            user.setStatus("rejected");
-            return ResponseEntity.ok(userRepository.save(user));
-        }).orElse(ResponseEntity.notFound().build());
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<UserDto> declineSeller(@PathVariable String id,
+                                                 Authentication auth,
+                                                 HttpServletRequest httpRequest) {
+        return ResponseEntity.ok(userAccountService.approveRole(auth.getName(), id, RoleType.SELLER, false, httpRequest.getRemoteAddr()));
     }
 
-    // Admin: delete user
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> deleteUser(@PathVariable String id) {
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<?> deleteUser(@PathVariable String id,
+                                        Authentication auth,
+                                        HttpServletRequest httpRequest) {
+        if (!userRepository.existsById(id)) {
+            return ResponseEntity.notFound().build();
+        }
         userRepository.deleteById(id);
+        auditService.record(auth.getName(), "ADMIN", "DELETE_USER", "USER", id, null, httpRequest.getRemoteAddr());
         return ResponseEntity.ok().build();
     }
 }

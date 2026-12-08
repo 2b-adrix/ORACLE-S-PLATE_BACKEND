@@ -2,8 +2,8 @@ package com.example.ORACLE.S_PLATE_BACKEND.controller;
 
 import com.example.ORACLE.S_PLATE_BACKEND.entity.FoodItem;
 import com.example.ORACLE.S_PLATE_BACKEND.repository.FoodItemRepository;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -13,8 +13,11 @@ import java.util.List;
 @RequestMapping("/api/menu")
 public class MenuController {
 
-    @Autowired
-    private FoodItemRepository foodItemRepository;
+    private final FoodItemRepository foodItemRepository;
+
+    public MenuController(FoodItemRepository foodItemRepository) {
+        this.foodItemRepository = foodItemRepository;
+    }
 
     @GetMapping
     public List<FoodItem> getAllMenuItems() {
@@ -39,9 +42,10 @@ public class MenuController {
     }
 
     @PostMapping
+    @PreAuthorize("hasAnyRole('SELLER', 'ADMIN')")
     public ResponseEntity<FoodItem> addMenuItem(@RequestBody FoodItem foodItem, Authentication auth) {
-        // Set seller ID from JWT if not provided
-        if (foodItem.getSellerId() == null || foodItem.getSellerId().isEmpty()) {
+        boolean isAdmin = hasAdminRole(auth);
+        if (!isAdmin || foodItem.getSellerId() == null || foodItem.getSellerId().isBlank()) {
             foodItem.setSellerId(auth.getName());
         }
         foodItem.setRating(0f);
@@ -50,13 +54,12 @@ public class MenuController {
     }
 
     @PutMapping("/{id}")
+    @PreAuthorize("hasAnyRole('SELLER', 'ADMIN')")
     public ResponseEntity<FoodItem> updateMenuItem(@PathVariable String id,
-                                                    @RequestBody FoodItem updated,
-                                                    Authentication auth) {
+                                                   @RequestBody FoodItem updated,
+                                                   Authentication auth) {
         return foodItemRepository.findById(id).map(item -> {
-            // Only seller who owns it (or admin) can update
-            if (!item.getSellerId().equals(auth.getName()) &&
-                !auth.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"))) {
+            if (!auth.getName().equals(item.getSellerId()) && !hasAdminRole(auth)) {
                 return ResponseEntity.status(403).<FoodItem>build();
             }
             item.setName(updated.getName());
@@ -69,10 +72,19 @@ public class MenuController {
     }
 
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasAnyRole('SELLER', 'ADMIN')")
     public ResponseEntity<?> deleteMenuItem(@PathVariable String id, Authentication auth) {
         return foodItemRepository.findById(id).map(item -> {
+            if (!auth.getName().equals(item.getSellerId()) && !hasAdminRole(auth)) {
+                return ResponseEntity.status(403).build();
+            }
             foodItemRepository.deleteById(id);
             return ResponseEntity.ok().build();
         }).orElse(ResponseEntity.notFound().build());
+    }
+
+    private boolean hasAdminRole(Authentication auth) {
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
     }
 }

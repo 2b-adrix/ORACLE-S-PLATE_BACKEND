@@ -1,98 +1,77 @@
 package com.example.ORACLE.S_PLATE_BACKEND.controller;
 
-import com.example.ORACLE.S_PLATE_BACKEND.entity.User;
-import com.example.ORACLE.S_PLATE_BACKEND.repository.UserRepository;
-import com.example.ORACLE.S_PLATE_BACKEND.security.JwtUtil;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.dto.AuthResponseDto;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.dto.LoginRequest;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.dto.RegisterRequest;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.dto.UserDto;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.service.AuthService;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.service.UserAccountService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
 
-    @Autowired
-    private UserRepository userRepository;
+    private final AuthService authService;
+    private final UserAccountService userAccountService;
 
-    @Autowired
-    private JwtUtil jwtUtil;
-
-    @Autowired
-    private PasswordEncoder passwordEncoder;
+    public AuthController(AuthService authService, UserAccountService userAccountService) {
+        this.authService = authService;
+        this.userAccountService = userAccountService;
+    }
 
     @PostMapping("/signup")
-    public ResponseEntity<?> signup(@RequestBody User user) {
-        if (userRepository.findByEmail(user.getEmail()).isPresent()) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Email already in use"));
+    public ResponseEntity<AuthResponseDto> signup(@RequestBody Map<String, String> body,
+                                                  HttpServletRequest httpRequest) {
+        RegisterRequest req = new RegisterRequest(
+                body.getOrDefault("name", ""),
+                body.getOrDefault("email", ""),
+                body.getOrDefault("password", ""),
+                body.get("role"),
+                body.get("phone"),
+                body.get("cityId"),
+                body.get("businessName"),
+                body.get("vehicleType"),
+                body.get("vehicleNumber"),
+                body.get("licenseNumber"),
+                body.get("deviceInfo")
+        );
+        // Validate manually if empty fields were submitted via raw Map
+        if (req.name().isBlank() || req.email().isBlank() || req.password().length() < 6) {
+            throw new com.example.ORACLE.S_PLATE_BACKEND.common.exception.ApiException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Name, valid email, and password (min 6 chars) are required"
+            );
         }
-        // Hash password
-        user.setPassword(passwordEncoder.encode(user.getPassword()));
-        // Sellers start as "pending", others as "approved"
-        user.setStatus("seller".equals(user.getRole()) ? "pending" : "approved");
-        User savedUser = userRepository.save(user);
-
-        String token = jwtUtil.generateToken(savedUser.getId(), savedUser.getEmail(), savedUser.getRole());
-        return ResponseEntity.ok(buildAuthResponse(savedUser, token));
+        return ResponseEntity.ok(authService.register(req, httpRequest.getRemoteAddr()));
     }
 
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody Map<String, String> loginRequest) {
-        String email = loginRequest.get("email");
-        String password = loginRequest.get("password");
-
-        Optional<User> userOpt = userRepository.findByEmail(email);
-        if (userOpt.isEmpty()) {
-            return ResponseEntity.status(401).body(Map.of("error", "Invalid credentials"));
+    public ResponseEntity<AuthResponseDto> login(@RequestBody Map<String, String> loginRequest) {
+        LoginRequest req = new LoginRequest(
+                loginRequest.getOrDefault("email", ""),
+                loginRequest.getOrDefault("password", ""),
+                loginRequest.get("role"),
+                loginRequest.get("deviceInfo")
+        );
+        if (req.email().isBlank() || req.password().isBlank()) {
+            throw new com.example.ORACLE.S_PLATE_BACKEND.common.exception.ApiException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "VALIDATION_ERROR",
+                    "Email and password are required"
+            );
         }
-
-        User user = userOpt.get();
-        if (!passwordEncoder.matches(password, user.getPassword())) {
-            return ResponseEntity.status(401).body(Map.of("error", "Invalid credentials"));
-        }
-
-        if ("pending".equals(user.getStatus())) {
-            return ResponseEntity.status(403).body(Map.of("error", "Account pending approval"));
-        }
-
-        String token = jwtUtil.generateToken(user.getId(), user.getEmail(), user.getRole());
-        return ResponseEntity.ok(buildAuthResponse(user, token));
+        return ResponseEntity.ok(authService.login(req));
     }
 
     @GetMapping("/me")
-    public ResponseEntity<?> getCurrentUser(
-            @RequestHeader("Authorization") String authHeader) {
-        String token = authHeader.replace("Bearer ", "");
-        String userId = jwtUtil.extractUserId(token);
-        return userRepository.findById(userId)
-                .map(user -> ResponseEntity.ok(buildUserResponse(user)))
-                .orElse(ResponseEntity.notFound().build());
-    }
-
-    private Map<String, Object> buildAuthResponse(User user, String token) {
-        Map<String, Object> response = new HashMap<>();
-        response.put("token", token);
-        response.put("uid", user.getId());
-        response.put("email", user.getEmail());
-        response.put("name", user.getName());
-        response.put("role", user.getRole());
-        response.put("status", user.getStatus());
-        response.put("profileImage", user.getProfileImage());
-        return response;
-    }
-
-    private Map<String, Object> buildUserResponse(User user) {
-        Map<String, Object> response = new HashMap<>();
-        response.put("uid", user.getId());
-        response.put("email", user.getEmail());
-        response.put("name", user.getName());
-        response.put("role", user.getRole());
-        response.put("status", user.getStatus());
-        response.put("profileImage", user.getProfileImage());
-        return response;
+    public ResponseEntity<UserDto> getCurrentUser(Authentication auth) {
+        return ResponseEntity.ok(userAccountService.getProfile(auth.getName()));
     }
 }
