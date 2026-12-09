@@ -2,6 +2,7 @@ package com.example.ORACLE.S_PLATE_BACKEND.orders.controller;
 
 import com.example.ORACLE.S_PLATE_BACKEND.orders.dto.CheckoutQuoteDto;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.dto.CheckoutQuoteRequest;
+import com.example.ORACLE.S_PLATE_BACKEND.orders.dto.DeliveryOtpDto;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.dto.OrderDto;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.dto.PlaceOrderRequest;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.service.OrderService;
@@ -53,6 +54,12 @@ public class BuyerOrderV1Controller {
         boolean isAdmin = auth.getAuthorities().stream()
                 .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
         return orderService.getOrderDetails(auth.getName(), isAdmin, orderId);
+    }
+
+    @PostMapping("/orders/{orderId}/delivery-otp")
+    @PreAuthorize("hasRole('BUYER')")
+    public DeliveryOtpDto generateDeliveryOtp(@PathVariable String orderId, Authentication auth) {
+        return orderService.issueBuyerDeliveryOtp(auth.getName(), orderId);
     }
 
     @PostMapping("/orders/{orderId}/cancel")

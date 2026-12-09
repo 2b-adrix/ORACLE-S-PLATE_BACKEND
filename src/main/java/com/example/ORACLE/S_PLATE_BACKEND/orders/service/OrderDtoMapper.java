@@ -38,6 +38,10 @@ public class OrderDtoMapper {
     }
 
     public OrderDto toDto(Order order) {
+        return toDtoWithOtp(order, null);
+    }
+
+    public OrderDto toDtoWithOtp(Order order, String rawDeliveryOtp) {
         String restaurantName = order.getRestaurantId() != null
                 ? restaurantRepository.findById(order.getRestaurantId()).map(Restaurant::getName).orElse("")
                 : "";
@@ -93,7 +97,8 @@ public class OrderDtoMapper {
                 order.getDeliveredAt(),
                 order.getTimestamp(),
                 items,
-                timeline
+                timeline,
+                rawDeliveryOtp
         );
     }
 

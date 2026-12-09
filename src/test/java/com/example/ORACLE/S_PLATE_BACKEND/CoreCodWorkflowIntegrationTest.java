@@ -178,7 +178,10 @@ class CoreCodWorkflowIntegrationTest {
                 .andExpect(jsonPath("$.status").value("AWAITING_SELLER"))
                 .andExpect(jsonPath("$.totalAmount").value(403.0))
                 .andReturn();
-        String orderId = objectMapper.readTree(orderRes.getResponse().getContentAsString()).path("id").asText();
+        JsonNode orderJson = objectMapper.readTree(orderRes.getResponse().getContentAsString());
+        String orderId = orderJson.path("id").asText();
+        String deliveryOtp = orderJson.path("deliveryOtp").asText();
+        assertTrue(deliveryOtp.matches("\\d{6}"));
 
         // Retry with same Idempotency-Key returns same order
         mockMvc.perform(post("/api/v1/orders")
@@ -254,18 +257,22 @@ class CoreCodWorkflowIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("OUT_FOR_DELIVERY"));
 
-        // COD delivery requires collected cash >= total
+        // COD delivery requires valid customer OTP and collected cash >= total
         mockMvc.perform(post("/api/v1/delivery/orders/" + orderId + "/deliver")
                         .header("Authorization", "Bearer " + d2Token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"codCollectedAmount\":100.0}"))
+                        .content("""
+                                {"otp":"%s","codCollectedAmount":100.0}
+                                """.formatted(deliveryOtp)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("COD_AMOUNT_REQUIRED"));
 
         mockMvc.perform(post("/api/v1/delivery/orders/" + orderId + "/deliver")
                         .header("Authorization", "Bearer " + d2Token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"codCollectedAmount\":403.0}"))
+                        .content("""
+                                {"otp":"%s","codCollectedAmount":403.0}
+                                """.formatted(deliveryOtp)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("DELIVERED"))
                 .andExpect(jsonPath("$.paymentStatus").value("PAID"))

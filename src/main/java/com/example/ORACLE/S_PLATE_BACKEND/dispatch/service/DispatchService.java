@@ -20,6 +20,7 @@ import com.example.ORACLE.S_PLATE_BACKEND.orders.OrderStatusHistory;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.OrderStatusHistoryRepository;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.dto.OrderDto;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.dto.OrderItemDto;
+import com.example.ORACLE.S_PLATE_BACKEND.orders.service.DeliveryOtpService;
 import com.example.ORACLE.S_PLATE_BACKEND.orders.service.OrderDtoMapper;
 import com.example.ORACLE.S_PLATE_BACKEND.payments.Payment;
 import com.example.ORACLE.S_PLATE_BACKEND.payments.PaymentRepository;
@@ -60,6 +61,7 @@ public class DispatchService {
     private final OutboxService outboxService;
     private final FinanceService financeService;
     private final DeliveryPayoutRepository deliveryPayoutRepository;
+    private final DeliveryOtpService deliveryOtpService;
 
     public DispatchService(DeliveryAssignmentRepository assignmentRepository,
                            DeliveryProfileRepository deliveryProfileRepository,
@@ -74,7 +76,8 @@ public class DispatchService {
                            OrderDtoMapper orderDtoMapper,
                            OutboxService outboxService,
                            FinanceService financeService,
-                           DeliveryPayoutRepository deliveryPayoutRepository) {
+                           DeliveryPayoutRepository deliveryPayoutRepository,
+                           DeliveryOtpService deliveryOtpService) {
         this.assignmentRepository = assignmentRepository;
         this.deliveryProfileRepository = deliveryProfileRepository;
         this.orderRepository = orderRepository;
@@ -89,6 +92,7 @@ public class DispatchService {
         this.outboxService = outboxService;
         this.financeService = financeService;
         this.deliveryPayoutRepository = deliveryPayoutRepository;
+        this.deliveryOtpService = deliveryOtpService;
     }
 
     @Transactional
@@ -261,6 +265,7 @@ public class DispatchService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
     public List<DeliveryAssignmentDto> getActiveAssignments(String driverUserId) {
         return assignmentRepository.findByDeliveryPartnerIdAndStatusOrderByOfferedAtDesc(driverUserId, "ACCEPTED")
                 .stream()
@@ -269,6 +274,7 @@ public class DispatchService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
     public List<DeliveryAssignmentDto> getAssignmentHistory(String driverUserId) {
         return assignmentRepository.findByDeliveryPartnerIdAndStatusOrderByOfferedAtDesc(driverUserId, "COMPLETED")
                 .stream()
@@ -391,10 +397,11 @@ public class DispatchService {
         return orderDtoMapper.toDto(saved);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = ApiException.class)
     public OrderDto completeDelivery(String driverUserId, String orderId, DeliveryCompleteRequest request) {
-        Order order = orderRepository.findById(orderId)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found"));
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseGet(() -> orderRepository.findById(orderId)
+                        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found")));
         if (!driverUserId.equals(order.getDeliveryPersonId())) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You are not assigned to this order");
         }
@@ -402,6 +409,16 @@ public class DispatchService {
                 && !OrderStatus.OUT_FOR_DELIVERY.name().equalsIgnoreCase(order.getStatus())) {
             throw new ApiException(HttpStatus.CONFLICT, "INVALID_ORDER_TRANSITION",
                     "Order cannot be delivered from status " + order.getStatus());
+        }
+
+        try {
+            deliveryOtpService.verifyOtpOrThrow(
+                    order,
+                    request != null ? request.otp() : null
+            );
+        } catch (ApiException ex) {
+            orderRepository.save(order);
+            throw ex;
         }
 
         BigDecimal orderTotal = BigDecimal.valueOf(order.getTotalAmount() != null ? order.getTotalAmount() : 0.0)
@@ -426,6 +443,9 @@ public class DispatchService {
         String previousStatus = order.getStatus();
         order.setStatus(OrderStatus.DELIVERED.name());
         order.setDeliveredAt(Instant.now());
+        order.setDeliveryOtpHash(null);
+        order.setDeliveryOtpCreatedAt(null);
+        order.setDeliveryOtpFailedAttempts(0);
         Order saved = orderRepository.save(order);
 
         assignmentRepository.findFirstByOrderIdAndStatus(orderId, "ACCEPTED").ifPresent(assignment -> {

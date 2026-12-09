@@ -35,6 +35,7 @@ public record OrderDto(
         Instant deliveredAt,
         Long timestamp,
         List<OrderItemDto> items,
-        List<OrderStatusHistoryDto> timeline
+        List<OrderStatusHistoryDto> timeline,
+        String deliveryOtp
 ) {
 }

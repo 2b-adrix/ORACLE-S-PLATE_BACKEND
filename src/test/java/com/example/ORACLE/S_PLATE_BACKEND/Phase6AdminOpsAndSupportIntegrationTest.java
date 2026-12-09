@@ -226,6 +226,7 @@ class Phase6AdminOpsAndSupportIntegrationTest {
                 .andReturn();
         JsonNode orderJson = objectMapper.readTree(orderRes.getResponse().getContentAsString());
         String orderId = orderJson.path("id").asText();
+        String deliveryOtp = orderJson.path("deliveryOtp").asText();
         double totalAmount = orderJson.path("totalAmount").asDouble();
 
         // Reviewing before delivery must fail with 400
@@ -260,7 +261,7 @@ class Phase6AdminOpsAndSupportIntegrationTest {
         mockMvc.perform(post("/api/v1/delivery/orders/" + orderId + "/deliver")
                         .header("Authorization", "Bearer " + driverToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"codCollectedAmount\":" + totalAmount + "}"))
+                        .content("{\"otp\":\"" + deliveryOtp + "\",\"codCollectedAmount\":" + totalAmount + "}"))
                 .andExpect(status().isOk());
 
         // Submit review after delivery -> 201, duplicate -> 409, public restaurant rating -> 4.5

@@ -221,7 +221,10 @@ class Phase5PaymentsAndFinanceIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.paymentStatus").value("PENDING"))
                 .andReturn();
-        String orderId = objectMapper.readTree(orderRes.getResponse().getContentAsString()).path("id").asText();
+        JsonNode orderJson = objectMapper.readTree(orderRes.getResponse().getContentAsString());
+        String orderId = orderJson.path("id").asText();
+        String deliveryOtp = orderJson.path("deliveryOtp").asText();
+        assertTrue(deliveryOtp.matches("\\d{6}"));
 
         // Create Razorpay gateway order
         MvcResult gwOrderRes = mockMvc.perform(post("/api/v1/payments/razorpay/order")
@@ -308,10 +311,20 @@ class Phase5PaymentsAndFinanceIntegrationTest {
         mockMvc.perform(post("/api/v1/delivery/orders/" + orderId + "/pickup")
                         .header("Authorization", "Bearer " + driverToken))
                 .andExpect(status().isOk());
+        // Prepaid delivery must reject missing OTP before accepting valid OTP
         mockMvc.perform(post("/api/v1/delivery/orders/" + orderId + "/deliver")
                         .header("Authorization", "Bearer " + driverToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("DELIVERY_OTP_REQUIRED"));
+
+        mockMvc.perform(post("/api/v1/delivery/orders/" + orderId + "/deliver")
+                        .header("Authorization", "Bearer " + driverToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"otp":"%s"}
+                                """.formatted(deliveryOtp)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("DELIVERED"));
 

@@ -50,6 +50,7 @@ public class OrderService {
     private final OrderDtoMapper orderDtoMapper;
     private final AuditService auditService;
     private final OutboxService outboxService;
+    private final DeliveryOtpService deliveryOtpService;
 
     public OrderService(OrderRepository orderRepository,
                         OrderStatusHistoryRepository historyRepository,
@@ -64,7 +65,8 @@ public class OrderService {
                         DispatchService dispatchService,
                         OrderDtoMapper orderDtoMapper,
                         AuditService auditService,
-                        OutboxService outboxService) {
+                        OutboxService outboxService,
+                        DeliveryOtpService deliveryOtpService) {
         this.orderRepository = orderRepository;
         this.historyRepository = historyRepository;
         this.cartRepository = cartRepository;
@@ -79,6 +81,7 @@ public class OrderService {
         this.orderDtoMapper = orderDtoMapper;
         this.auditService = auditService;
         this.outboxService = outboxService;
+        this.deliveryOtpService = deliveryOtpService;
     }
 
     public CheckoutQuoteDto quoteCheckout(String buyerId, CheckoutQuoteRequest request) {
@@ -154,6 +157,13 @@ public class OrderService {
         order.setTotalAmount(comp.totalAmount().doubleValue());
         order.setPlacedAt(Instant.now());
         order.setTimestamp(System.currentTimeMillis());
+        Instant now = Instant.now();
+        String rawDeliveryOtp = deliveryOtpService.generateOtp();
+        order.setDeliveryOtpHash(deliveryOtpService.hashOtp(rawDeliveryOtp));
+        order.setDeliveryOtpCreatedAt(now);
+        order.setDeliveryOtpLastGeneratedAt(now);
+        order.setDeliveryOtpFailedAttempts(0);
+        order.setDeliveryOtpRegenerationCount(0);
 
         List<OrderItem> orderItems = new ArrayList<>();
         for (CartLine line : comp.lines()) {
@@ -208,15 +218,78 @@ public class OrderService {
                 )
         );
 
-        return orderDtoMapper.toDto(savedOrder);
+        return orderDtoMapper.toDtoWithOtp(savedOrder, rawDeliveryOtp);
     }
 
+    public static final int REGENERATION_COOLDOWN_SECONDS = 60;
+    public static final int MAX_REGENERATIONS_PER_ORDER = 5;
+
+    @Transactional
+    public DeliveryOtpDto issueBuyerDeliveryOtp(String buyerId, String orderId) {
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseGet(() -> orderRepository.findById(orderId)
+                        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found")));
+        if (!buyerId.equals(order.getUserId())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You do not own this order");
+        }
+        String status = order.getStatus() != null ? order.getStatus().toUpperCase(Locale.ROOT) : "";
+        if (OrderStatus.DELIVERED.name().equals(status)
+                || OrderStatus.CANCELLED.name().equals(status)
+                || OrderStatus.REJECTED.name().equals(status)) {
+            throw new ApiException(
+                    HttpStatus.CONFLICT,
+                    "ORDER_ALREADY_TERMINAL",
+                    "Delivery OTP is not available for orders in status " + order.getStatus()
+            );
+        }
+
+        Instant now = Instant.now();
+
+        Instant lastGen = order.getDeliveryOtpLastGeneratedAt() != null
+                ? order.getDeliveryOtpLastGeneratedAt()
+                : order.getDeliveryOtpCreatedAt();
+        if (lastGen != null) {
+            long secondsElapsed = java.time.Duration.between(lastGen, now).getSeconds();
+            if (secondsElapsed < REGENERATION_COOLDOWN_SECONDS) {
+                long waitSeconds = REGENERATION_COOLDOWN_SECONDS - secondsElapsed;
+                throw new ApiException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "OTP_REGENERATION_COOLDOWN",
+                        "Please wait " + waitSeconds + " seconds before requesting a new OTP."
+                );
+            }
+        }
+
+        int currentRegenCount = order.getDeliveryOtpRegenerationCount() != null
+                ? order.getDeliveryOtpRegenerationCount()
+                : 0;
+        if (currentRegenCount >= MAX_REGENERATIONS_PER_ORDER) {
+            throw new ApiException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "OTP_MAX_REGENERATIONS_EXCEEDED",
+                    "Maximum OTP regenerations reached for this order (" + MAX_REGENERATIONS_PER_ORDER + "). Please contact support."
+            );
+        }
+
+        String rawOtp = deliveryOtpService.generateOtp();
+        order.setDeliveryOtpHash(deliveryOtpService.hashOtp(rawOtp));
+        order.setDeliveryOtpCreatedAt(now);
+        order.setDeliveryOtpLastGeneratedAt(now);
+        order.setDeliveryOtpFailedAttempts(0);
+        order.setDeliveryOtpRegenerationCount(currentRegenCount + 1);
+
+        Order saved = orderRepository.save(order);
+        return new DeliveryOtpDto(saved.getId(), saved.getOrderNumber(), rawOtp);
+    }
+
+    @Transactional(readOnly = true)
     public List<OrderDto> listBuyerOrders(String buyerId) {
         return orderRepository.findByUserIdOrderByPlacedAtDescTimestampDesc(buyerId).stream()
                 .map(orderDtoMapper::toDto)
                 .toList();
     }
 
+    @Transactional(readOnly = true)
     public OrderDto getOrderDetails(String requesterId, boolean isAdmin, String orderId) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found"));
@@ -264,6 +337,7 @@ public class OrderService {
         return orderDtoMapper.toDto(saved);
     }
 
+    @Transactional(readOnly = true)
     public List<OrderDto> listSellerOrders(String sellerUserId, String restaurantIdFilter, String statusFilter) {
         List<Restaurant> owned = restaurantRepository.findByOwnerUserIdOrderByCreatedAtDesc(sellerUserId);
         if (owned.isEmpty()) {
@@ -397,6 +471,7 @@ public class OrderService {
         return orderDtoMapper.toDto(orderRepository.findById(orderId).orElse(saved));
     }
 
+    @Transactional(readOnly = true)
     public List<OrderDto> adminListOrders(String status, String cityId) {
         return orderRepository.findAllByOrderByPlacedAtDescTimestampDesc().stream()
                 .filter(o -> status == null || status.isBlank() || status.equalsIgnoreCase(o.getStatus()))

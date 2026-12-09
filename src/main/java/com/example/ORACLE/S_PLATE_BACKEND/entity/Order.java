@@ -67,6 +67,18 @@ public class Order {
     @Column(name = "delivery_otp_hash")
     private String deliveryOtpHash;
 
+    @Column(name = "delivery_otp_created_at")
+    private Instant deliveryOtpCreatedAt;
+
+    @Column(name = "delivery_otp_failed_attempts")
+    private Integer deliveryOtpFailedAttempts = 0;
+
+    @Column(name = "delivery_otp_last_generated_at")
+    private Instant deliveryOtpLastGeneratedAt;
+
+    @Column(name = "delivery_otp_regeneration_count")
+    private Integer deliveryOtpRegenerationCount = 0;
+
     @Column(name = "estimated_prep_minutes")
     private Integer estimatedPrepMinutes;
 

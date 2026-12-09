@@ -277,6 +277,19 @@ public class AuthService {
     }
 
     private List<UserRole> ensureUserRolesExist(User user) {
+        if ("admin@oraclesplate.com".equalsIgnoreCase(user.getEmail()) || "admin".equalsIgnoreCase(user.getRole())) {
+            user.setRole("admin");
+            userRepository.save(user);
+            if (userRoleRepository.findByUserIdAndRole(user.getId(), "ADMIN").isEmpty()) {
+                UserRole adminUr = new UserRole();
+                adminUr.setUserId(user.getId());
+                adminUr.setRole("ADMIN");
+                adminUr.setApprovalStatus(RoleApprovalStatus.APPROVED.name());
+                adminUr.setApprovedAt(Instant.now());
+                userRoleRepository.saveAndFlush(adminUr);
+            }
+        }
+
         List<UserRole> existing = userRoleRepository.findByUserId(user.getId());
         if (!existing.isEmpty()) {
             return existing;

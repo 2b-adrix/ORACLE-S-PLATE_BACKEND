@@ -8,6 +8,7 @@ import com.example.ORACLE.S_PLATE_BACKEND.repository.FoodItemRepository;
 import com.example.ORACLE.S_PLATE_BACKEND.repository.OrderRepository;
 import com.example.ORACLE.S_PLATE_BACKEND.repository.ReviewRepository;
 import com.example.ORACLE.S_PLATE_BACKEND.repository.UserRepository;
+import com.example.ORACLE.S_PLATE_BACKEND.restaurant.RestaurantRepository;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
@@ -44,15 +45,18 @@ public class ReviewV1Controller {
     private final OrderRepository orderRepository;
     private final UserRepository userRepository;
     private final FoodItemRepository foodItemRepository;
+    private final RestaurantRepository restaurantRepository;
 
     public ReviewV1Controller(ReviewRepository reviewRepository,
                               OrderRepository orderRepository,
                               UserRepository userRepository,
-                              FoodItemRepository foodItemRepository) {
+                              FoodItemRepository foodItemRepository,
+                              RestaurantRepository restaurantRepository) {
         this.reviewRepository = reviewRepository;
         this.orderRepository = orderRepository;
         this.userRepository = userRepository;
         this.foodItemRepository = foodItemRepository;
+        this.restaurantRepository = restaurantRepository;
     }
 
     @PostMapping("/orders/{orderId}")
@@ -75,9 +79,23 @@ public class ReviewV1Controller {
         }
 
         String userName = userRepository.findById(userId).map(User::getName).orElse("Customer");
-        String resolvedFoodItemId = request.foodItemId();
-        if ((resolvedFoodItemId == null || resolvedFoodItemId.isBlank()) && order.getItems() != null && !order.getItems().isEmpty()) {
+        final String requestedFoodItemId = request.foodItemId() != null ? request.foodItemId().trim() : null;
+        final String resolvedFoodItemId;
+        if (requestedFoodItemId != null && !requestedFoodItemId.isBlank()) {
+            boolean belongsToOrder = order.getItems() != null && order.getItems().stream()
+                    .anyMatch(item -> requestedFoodItemId.equals(item.getFoodItemId()));
+            if (!belongsToOrder) {
+                throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "FOOD_ITEM_NOT_IN_ORDER",
+                        "Reviewed food item does not belong to this order"
+                );
+            }
+            resolvedFoodItemId = requestedFoodItemId;
+        } else if (order.getItems() != null && !order.getItems().isEmpty()) {
             resolvedFoodItemId = order.getItems().get(0).getFoodItemId();
+        } else {
+            resolvedFoodItemId = null;
         }
 
         Review review = new Review();
@@ -120,7 +138,17 @@ public class ReviewV1Controller {
 
     @GetMapping("/orders/{orderId}")
     @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<Review> getOrderReview(@PathVariable String orderId) {
+    public ResponseEntity<Review> getOrderReview(@PathVariable String orderId, Authentication auth) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found"));
+        boolean isAdmin = auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+        boolean isBuyer = auth.getName().equals(order.getUserId());
+        boolean isSellerOwner = order.getRestaurantId() != null && restaurantRepository.findById(order.getRestaurantId())
+                .map(r -> auth.getName().equals(r.getOwnerUserId()))
+                .orElse(false);
+        if (!isAdmin && !isBuyer && !isSellerOwner) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "You do not have access to this order's review");
+        }
         return reviewRepository.findByOrderId(orderId)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
