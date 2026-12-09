@@ -3,6 +3,7 @@ package com.example.ORACLE.S_PLATE_BACKEND.notifications.controller;
 import com.example.ORACLE.S_PLATE_BACKEND.notifications.dto.NotificationDto;
 import com.example.ORACLE.S_PLATE_BACKEND.notifications.dto.NotificationListResponse;
 import com.example.ORACLE.S_PLATE_BACKEND.notifications.dto.RegisterFcmTokenRequest;
+import com.example.ORACLE.S_PLATE_BACKEND.notifications.service.FcmPushDispatcher;
 import com.example.ORACLE.S_PLATE_BACKEND.notifications.service.NotificationService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -16,9 +17,12 @@ import java.util.Map;
 public class NotificationV1Controller {
 
     private final NotificationService notificationService;
+    private final FcmPushDispatcher fcmPushDispatcher;
 
-    public NotificationV1Controller(NotificationService notificationService) {
+    public NotificationV1Controller(NotificationService notificationService,
+                                  FcmPushDispatcher fcmPushDispatcher) {
         this.notificationService = notificationService;
+        this.fcmPushDispatcher = fcmPushDispatcher;
     }
 
     @PostMapping("/fcm-token")
@@ -26,7 +30,10 @@ public class NotificationV1Controller {
             Authentication auth,
             @Valid @RequestBody RegisterFcmTokenRequest request) {
         notificationService.registerFcmToken(auth.getName(), request);
-        return ResponseEntity.ok(Map.of("registered", true));
+        return ResponseEntity.ok(Map.of(
+                "registered", true,
+                "pushDeliveryConfigured", fcmPushDispatcher.isConfigured()
+        ));
     }
 
     @DeleteMapping("/fcm-token")
