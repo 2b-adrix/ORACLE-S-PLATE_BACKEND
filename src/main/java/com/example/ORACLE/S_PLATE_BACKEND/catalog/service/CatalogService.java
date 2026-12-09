@@ -31,15 +31,18 @@ public class CatalogService {
     private final RestaurantRepository restaurantRepository;
     private final MenuCategoryRepository menuCategoryRepository;
     private final RestaurantService restaurantService;
+    private final MediaStorageService mediaStorageService;
 
     public CatalogService(FoodItemRepository foodItemRepository,
                           RestaurantRepository restaurantRepository,
                           MenuCategoryRepository menuCategoryRepository,
-                          RestaurantService restaurantService) {
+                          RestaurantService restaurantService,
+                          MediaStorageService mediaStorageService) {
         this.foodItemRepository = foodItemRepository;
         this.restaurantRepository = restaurantRepository;
         this.menuCategoryRepository = menuCategoryRepository;
         this.restaurantService = restaurantService;
+        this.mediaStorageService = mediaStorageService;
     }
 
     public RestaurantDetailDto getBuyerRestaurantDetails(String restaurantId) {
@@ -181,7 +184,11 @@ public class CatalogService {
     @Transactional
     public void deleteFoodItem(String sellerUserId, String foodItemId) {
         FoodItem item = requireOwnedFoodItem(sellerUserId, foodItemId);
+        String imageUrl = item.getImageUrl();
         foodItemRepository.delete(item);
+        if (imageUrl != null && !imageUrl.isBlank()) {
+            mediaStorageService.deleteManagedMedia(imageUrl);
+        }
     }
 
     private FoodItem requireOwnedFoodItem(String sellerUserId, String foodItemId) {

@@ -14,6 +14,7 @@ public record UserDto(
         String status,
         String accountStatus,
         String profileImage,
+        boolean emailVerified,
         List<UserRoleDto> roles
 ) {
     public static UserDto from(User user, List<UserRoleDto> roles) {
@@ -27,6 +28,7 @@ public record UserDto(
                 user.getStatus() != null ? user.getStatus() : "approved",
                 user.getAccountStatus() != null ? user.getAccountStatus() : "ACTIVE",
                 user.getProfileImage() != null ? user.getProfileImage() : "",
+                Boolean.TRUE.equals(user.getEmailVerified()),
                 roles
         );
     }

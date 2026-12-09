@@ -1,5 +1,8 @@
 package com.example.ORACLE.S_PLATE_BACKEND.notifications.service;
 
+import com.example.ORACLE.S_PLATE_BACKEND.identity.RoleApprovalStatus;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.UserRole;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.UserRoleRepository;
 import com.example.ORACLE.S_PLATE_BACKEND.notifications.NotificationEntity;
 import com.example.ORACLE.S_PLATE_BACKEND.notifications.NotificationRepository;
 import com.example.ORACLE.S_PLATE_BACKEND.notifications.OutboxEvent;
@@ -25,17 +28,20 @@ public class OutboxProcessor {
 
     private final OutboxEventRepository outboxEventRepository;
     private final NotificationRepository notificationRepository;
+    private final UserRoleRepository userRoleRepository;
     private final RealtimeWebSocketHandler webSocketHandler;
     private final FcmPushDispatcher fcmPushDispatcher;
     private final ObjectMapper objectMapper;
 
     public OutboxProcessor(OutboxEventRepository outboxEventRepository,
                            NotificationRepository notificationRepository,
+                           UserRoleRepository userRoleRepository,
                            RealtimeWebSocketHandler webSocketHandler,
                            FcmPushDispatcher fcmPushDispatcher,
                            ObjectMapper objectMapper) {
         this.outboxEventRepository = outboxEventRepository;
         this.notificationRepository = notificationRepository;
+        this.userRoleRepository = userRoleRepository;
         this.webSocketHandler = webSocketHandler;
         this.fcmPushDispatcher = fcmPushDispatcher;
         this.objectMapper = objectMapper;
@@ -97,9 +103,20 @@ public class OutboxProcessor {
         String title = root.hasNonNull("notificationTitle") ? root.get("notificationTitle").asText() : null;
         String body = root.hasNonNull("notificationBody") ? root.get("notificationBody").asText() : null;
 
-        if (title != null && !title.isBlank() && body != null && !body.isBlank() && !targetUserIds.isEmpty()) {
+        Set<String> persistedRecipients = new LinkedHashSet<>(targetUserIds);
+        for (String role : targetRoles) {
+            userRoleRepository.findByRoleAndApprovalStatus(
+                            role.toUpperCase(Locale.ROOT),
+                            RoleApprovalStatus.APPROVED.name()
+                    ).stream()
+                    .map(UserRole::getUserId)
+                    .filter(uid -> uid != null && !uid.isBlank())
+                    .forEach(persistedRecipients::add);
+        }
+
+        if (title != null && !title.isBlank() && body != null && !body.isBlank() && !persistedRecipients.isEmpty()) {
             List<NotificationEntity> entities = new ArrayList<>();
-            for (String uid : targetUserIds) {
+            for (String uid : persistedRecipients) {
                 NotificationEntity n = new NotificationEntity();
                 n.setUserId(uid);
                 n.setEventType(event.getEventType());
@@ -110,7 +127,7 @@ public class OutboxProcessor {
                 entities.add(n);
             }
             notificationRepository.saveAll(entities);
-            fcmPushDispatcher.sendToUsersIfConfigured(targetUserIds, title, body, dataMap);
+            fcmPushDispatcher.sendToUsersIfConfigured(persistedRecipients, title, body, dataMap);
         }
 
         Map<String, Object> wsPayload = new LinkedHashMap<>(dataMap);

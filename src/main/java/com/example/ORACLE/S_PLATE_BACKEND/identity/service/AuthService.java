@@ -26,6 +26,8 @@ public class AuthService {
     private final SellerProfileRepository sellerProfileRepository;
     private final DeliveryProfileRepository deliveryProfileRepository;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final EmailVerificationTokenRepository emailVerificationTokenRepository;
+    private final EmailNotificationService emailNotificationService;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
     private final AuditService auditService;
@@ -36,6 +38,8 @@ public class AuthService {
                        SellerProfileRepository sellerProfileRepository,
                        DeliveryProfileRepository deliveryProfileRepository,
                        RefreshTokenRepository refreshTokenRepository,
+                       EmailVerificationTokenRepository emailVerificationTokenRepository,
+                       EmailNotificationService emailNotificationService,
                        PasswordEncoder passwordEncoder,
                        JwtUtil jwtUtil,
                        AuditService auditService) {
@@ -45,6 +49,8 @@ public class AuthService {
         this.sellerProfileRepository = sellerProfileRepository;
         this.deliveryProfileRepository = deliveryProfileRepository;
         this.refreshTokenRepository = refreshTokenRepository;
+        this.emailVerificationTokenRepository = emailVerificationTokenRepository;
+        this.emailNotificationService = emailNotificationService;
         this.passwordEncoder = passwordEncoder;
         this.jwtUtil = jwtUtil;
         this.auditService = auditService;
@@ -81,9 +87,12 @@ public class AuthService {
         user.setRole(requestedRole.legacyName());
         user.setStatus(approvalStatus == RoleApprovalStatus.APPROVED ? "approved" : "pending");
         user.setAccountStatus(AccountStatus.ACTIVE.name());
+        user.setEmailVerified(false);
         user.setCreatedAt(Instant.now());
         user.setUpdatedAt(Instant.now());
         User savedUser = userRepository.save(user);
+
+        issueVerificationToken(savedUser);
 
         UserRole userRole = new UserRole();
         userRole.setUserId(savedUser.getId());
@@ -121,7 +130,17 @@ public class AuthService {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password");
         }
 
-        if (user.getAccountStatus() != null && !AccountStatus.ACTIVE.name().equalsIgnoreCase(user.getAccountStatus())) {
+        if (user.getDeletedAt() != null
+                || (user.getAccountStatus() != null && !AccountStatus.ACTIVE.name().equalsIgnoreCase(user.getAccountStatus()))) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_SUSPENDED", "Account is not active");
+        }
+
+        return issueAuthForUser(user, RoleType.fromStringOrNull(request.role()), request.deviceInfo());
+    }
+
+    public AuthResponseDto issueAuthForUser(User user, RoleType requestedFlavorRole, String deviceInfo) {
+        if (user.getDeletedAt() != null
+                || (user.getAccountStatus() != null && !AccountStatus.ACTIVE.name().equalsIgnoreCase(user.getAccountStatus()))) {
             throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_SUSPENDED", "Account is not active");
         }
 
@@ -131,7 +150,6 @@ public class AuthService {
                 .map(UserRole::getRole)
                 .toList();
 
-        RoleType requestedFlavorRole = RoleType.fromStringOrNull(request.role());
         if (requestedFlavorRole != null) {
             UserRole matchingRole = roles.stream()
                     .filter(r -> requestedFlavorRole.name().equalsIgnoreCase(r.getRole()))
@@ -156,7 +174,7 @@ public class AuthService {
                 user.getId(), user.getEmail(), primaryRole, approvedRoles,
                 user.getAccountStatus() != null ? user.getAccountStatus() : AccountStatus.ACTIVE.name()
         );
-        String refreshToken = issueRefreshToken(user.getId(), request.deviceInfo());
+        String refreshToken = issueRefreshToken(user.getId(), deviceInfo);
         return AuthResponseDto.of(accessToken, refreshToken, toUserDto(user), approvedRoles, primaryRole);
     }
 
@@ -184,7 +202,8 @@ public class AuthService {
         User user = userRepository.findById(existing.getUserId())
                 .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "USER_NOT_FOUND", "User no longer exists"));
 
-        if (user.getAccountStatus() != null && !AccountStatus.ACTIVE.name().equalsIgnoreCase(user.getAccountStatus())) {
+        if (user.getDeletedAt() != null
+                || (user.getAccountStatus() != null && !AccountStatus.ACTIVE.name().equalsIgnoreCase(user.getAccountStatus()))) {
             throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_SUSPENDED", "Account is not active");
         }
 
@@ -306,8 +325,8 @@ public class AuthService {
         return List.of(userRoleRepository.save(ur));
     }
 
-    private void ensureRoleProfile(String userId, RoleType roleType, String cityId, String businessName,
-                                   String vehicleType, String vehicleNumber, String licenseNumber) {
+    public void ensureRoleProfile(String userId, RoleType roleType, String cityId, String businessName,
+                                  String vehicleType, String vehicleNumber, String licenseNumber) {
         switch (roleType) {
             case BUYER -> {
                 if (!buyerProfileRepository.existsById(userId)) {
@@ -346,7 +365,19 @@ public class AuthService {
         }
     }
 
-    private String issueRefreshToken(String userId, String deviceInfo) {
+    public String issueVerificationToken(User user) {
+        String raw = jwtUtil.generateOpaqueRefreshToken();
+        EmailVerificationToken token = new EmailVerificationToken();
+        token.setUserId(user.getId());
+        token.setTokenHash(jwtUtil.hashRefreshToken(raw));
+        token.setCreatedAt(Instant.now());
+        token.setExpiresAt(Instant.now().plusSeconds(24 * 60 * 60));
+        emailVerificationTokenRepository.save(token);
+        emailNotificationService.sendEmailVerificationEmail(user.getEmail(), user.getName(), raw);
+        return raw;
+    }
+
+    public String issueRefreshToken(String userId, String deviceInfo) {
         String raw = jwtUtil.generateOpaqueRefreshToken();
         RefreshToken entity = new RefreshToken();
         entity.setUserId(userId);

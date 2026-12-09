@@ -48,6 +48,15 @@ public class NotificationService {
         }
     }
 
+    @Transactional
+    public void unregisterFcmToken(String userId, String token) {
+        if (token != null && !token.isBlank()) {
+            fcmDeviceTokenRepository.deleteByUserIdAndToken(userId, token.trim());
+        } else {
+            fcmDeviceTokenRepository.deleteByUserId(userId);
+        }
+    }
+
     public NotificationListResponse listUserNotifications(String userId) {
         List<NotificationDto> list = notificationRepository.findTop50ByUserIdOrderByCreatedAtDesc(userId).stream()
                 .map(this::toDto)

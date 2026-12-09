@@ -250,7 +250,34 @@ public class DispatchService {
             profile.setCityId(request.cityId().trim());
         }
         deliveryProfileRepository.save(profile);
+        if (Boolean.TRUE.equals(profile.getIsOnline())) {
+            dispatchPendingReadyOrdersForDriver(profile);
+        }
         return getProfile(userId);
+    }
+
+    private void dispatchPendingReadyOrdersForDriver(DeliveryProfile profile) {
+        if (profile == null
+                || !Boolean.TRUE.equals(profile.getIsOnline())
+                || !"APPROVED".equalsIgnoreCase(profile.getKycStatus())) {
+            return;
+        }
+        if (assignmentRepository.existsByDeliveryPartnerIdAndStatus(profile.getUserId(), "ACCEPTED")) {
+            return;
+        }
+        List<Order> waitingOrders = orderRepository.findByStatusIgnoreCase(OrderStatus.READY_FOR_PICKUP.name())
+                .stream()
+                .filter(o -> o.getDeliveryPersonId() == null || o.getDeliveryPersonId().isBlank())
+                .filter(o -> o.getCityId() == null || o.getCityId().isBlank()
+                        || (profile.getCityId() != null && profile.getCityId().equals(o.getCityId())))
+                .sorted(Comparator.comparing(Order::getPlacedAt, Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+        for (Order waitingOrder : waitingOrders) {
+            Optional<DeliveryAssignmentDto> offer = dispatchOrder(waitingOrder.getId());
+            if (offer.isPresent() && profile.getUserId().equals(offer.get().deliveryPartnerId())) {
+                break;
+            }
+        }
     }
 
     @Transactional
@@ -474,6 +501,8 @@ public class DispatchService {
                 "Order " + saved.getOrderNumber() + " was delivered",
                 Map.of("orderId", saved.getId(), "status", saved.getStatus())
         );
+
+        deliveryProfileRepository.findById(driverUserId).ifPresent(this::dispatchPendingReadyOrdersForDriver);
 
         return orderDtoMapper.toDto(saved);
     }

@@ -3,11 +3,15 @@ services:
     name: oracles-plate-backend
     runtime: docker
     dockerfilePath: Dockerfile
-    plan: free
+    # Note: Free plan sleeps after 15m inactivity (breaks WebSockets & webhooks). Upgrade to starter+ for production.
+    plan: starter
     region: singapore
+    healthCheckPath: /actuator/health
     envVars:
       - key: PORT
         value: 8080
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
       - key: SPRING_DATASOURCE_URL
         sync: false
       - key: SPRING_DATASOURCE_USERNAME
@@ -17,4 +21,36 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ALLOWED_ORIGINS
-        value: "*"
+        sync: false
+      - key: APP_MEDIA_PROVIDER
+        value: supabase
+      - key: APP_MEDIA_SUPABASE_URL
+        sync: false
+      - key: APP_MEDIA_SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: APP_MEDIA_SUPABASE_BUCKET
+        value: menu-media
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: the-oracle-s-plate
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: APP_MAIL_ENABLED
+        value: "false"
+      - key: APP_PUBLIC_BASE_URL
+        sync: false
+      - key: SPRING_MAIL_HOST
+        sync: false
+      - key: SPRING_MAIL_PORT
+        value: 587
+      - key: SPRING_MAIL_USERNAME
+        sync: false
+      - key: SPRING_MAIL_PASSWORD
+        sync: false
+      - key: APP_MAIL_FROM
+        sync: false

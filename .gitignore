@@ -11,6 +11,10 @@ target/
 application-local.properties
 application-local.yml
 firebase-service-account.json
+firebase-service-account*.json
+uploads/
+*.jks
+*.p12
 *.log
 
 ### STS ###

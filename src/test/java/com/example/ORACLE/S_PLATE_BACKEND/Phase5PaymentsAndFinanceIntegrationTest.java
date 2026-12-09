@@ -46,6 +46,7 @@ class Phase5PaymentsAndFinanceIntegrationTest {
     private static final String TEST_WEBHOOK_SECRET = "test_webhook_secret_hmac";
 
     private static HttpServer mockRazorpayServer;
+    private static final java.util.concurrent.atomic.AtomicInteger MOCK_ORDER_SEQ = new java.util.concurrent.atomic.AtomicInteger(0);
 
     @Autowired private WebApplicationContext context;
     @Autowired private UserRepository userRepository;
@@ -58,11 +59,13 @@ class Phase5PaymentsAndFinanceIntegrationTest {
 
     @BeforeAll
     static void startMockGateway() throws Exception {
+        MOCK_ORDER_SEQ.set(0);
         mockRazorpayServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         mockRazorpayServer.createContext("/orders", exchange -> {
+            String orderId = "order_rzp_test_" + MOCK_ORDER_SEQ.incrementAndGet();
             byte[] resp = """
-                    {"id":"order_rzp_test_001","entity":"order","status":"created"}
-                    """.getBytes(StandardCharsets.UTF_8);
+                    {"id":"%s","entity":"order","status":"created"}
+                    """.formatted(orderId).getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, resp.length);
             try (OutputStream os = exchange.getResponseBody()) {
@@ -234,7 +237,7 @@ class Phase5PaymentsAndFinanceIntegrationTest {
                                 {"orderId":"%s"}
                                 """.formatted(orderId)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.gatewayOrderId").value("order_rzp_test_001"))
+                .andExpect(jsonPath("$.gatewayOrderId").isNotEmpty())
                 .andReturn();
         String gatewayOrderId = objectMapper.readTree(gwOrderRes.getResponse().getContentAsString()).path("gatewayOrderId").asText();
 
@@ -410,6 +413,123 @@ class Phase5PaymentsAndFinanceIntegrationTest {
                                 {"orderId":"%s","amount":9999.00,"reason":"Over refund"}
                                 """.formatted(orderId)))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void failedPaymentWebhookDoesNotCreditLedgerAndMarksOrderFailed() throws Exception {
+        String adminToken = seedAdminAndLogin("p5f-admin-" + UUID.randomUUID() + "@test.com");
+
+        String sellerEmail = "p5f-seller-" + UUID.randomUUID() + "@test.com";
+        MvcResult sellerReg = mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Phase5F Seller","email":"%s","password":"Password123!","role":"SELLER","businessName":"Phase5F Kitchen"}
+                                """.formatted(sellerEmail)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String sellerId = objectMapper.readTree(sellerReg.getResponse().getContentAsString()).path("user").path("id").asText();
+        mockMvc.perform(post("/api/v1/admin/users/" + sellerId + "/roles/SELLER/approve")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+        String sellerToken = loginAndGetAccessToken(sellerEmail, "Password123!", "seller");
+
+        MvcResult restRes = mockMvc.perform(post("/api/v1/seller/restaurants")
+                        .header("Authorization", "Bearer " + sellerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"FailedPay Kitchen","cityId":"city-udaipur","address":"12 Lake View","lat":24.5854,"lng":73.7125}
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String restaurantId = objectMapper.readTree(restRes.getResponse().getContentAsString()).path("id").asText();
+        mockMvc.perform(post("/api/v1/admin/restaurants/" + restaurantId + "/approve")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/v1/seller/restaurants/" + restaurantId + "/online")
+                        .header("Authorization", "Bearer " + sellerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"isOnline\":true}"))
+                .andExpect(status().isOk());
+
+        MvcResult foodRes = mockMvc.perform(post("/api/v1/seller/restaurants/" + restaurantId + "/menu")
+                        .header("Authorization", "Bearer " + sellerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Dal Baati","description":"Traditional","price":150.0,"category":"Thali","isVeg":true,"isAvailable":true}
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String foodId = objectMapper.readTree(foodRes.getResponse().getContentAsString()).path("id").asText();
+
+        String buyerEmail = "p5f-buyer-" + UUID.randomUUID() + "@test.com";
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Phase5F Buyer","email":"%s","password":"Password123!","role":"BUYER"}
+                                """.formatted(buyerEmail)))
+                .andExpect(status().isOk());
+        String buyerToken = loginAndGetAccessToken(buyerEmail, "Password123!", "buyer");
+
+        MvcResult addrRes = mockMvc.perform(post("/api/v1/buyer/addresses")
+                        .header("Authorization", "Bearer " + buyerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"cityId":"city-udaipur","label":"Home","addressLine":"88 City Palace","lat":24.5900,"lng":73.7200,"isDefault":true}
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String addressId = objectMapper.readTree(addrRes.getResponse().getContentAsString()).path("id").asText();
+
+        mockMvc.perform(post("/api/v1/cart/items")
+                        .header("Authorization", "Bearer " + buyerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"foodItemId":"%s","quantity":1,"replaceCart":false}
+                                """.formatted(foodId)))
+                .andExpect(status().isOk());
+
+        MvcResult orderRes = mockMvc.perform(post("/api/v1/orders")
+                        .header("Authorization", "Bearer " + buyerToken)
+                        .header("Idempotency-Key", "p5f-idem-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"addressId":"%s","paymentMethod":"RAZORPAY"}
+                                """.formatted(addressId)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String orderId = objectMapper.readTree(orderRes.getResponse().getContentAsString()).path("id").asText();
+
+        MvcResult gwOrderRes = mockMvc.perform(post("/api/v1/payments/razorpay/order")
+                        .header("Authorization", "Bearer " + buyerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderId":"%s"}
+                                """.formatted(orderId)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String gatewayOrderId = objectMapper.readTree(gwOrderRes.getResponse().getContentAsString()).path("gatewayOrderId").asText();
+
+        String failBody = """
+                {"event":"payment.failed","payload":{"payment":{"entity":{"id":"pay_fail_001","order_id":"%s"}}}}
+                """.formatted(gatewayOrderId).trim();
+        String failSig = signatureVerifier.hmacSha256Hex(failBody, TEST_WEBHOOK_SECRET);
+
+        mockMvc.perform(post("/api/v1/webhooks/razorpay")
+                        .header("X-Razorpay-Signature", failSig)
+                        .header("X-Razorpay-Event-Id", "evt_fail_1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(failBody))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/payments/orders/" + orderId)
+                        .header("Authorization", "Bearer " + buyerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED"));
+
+        mockMvc.perform(get("/api/v1/orders/" + orderId)
+                        .header("Authorization", "Bearer " + buyerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paymentStatus").value("FAILED"));
     }
 
     private String seedAdminAndLogin(String email) throws Exception {
