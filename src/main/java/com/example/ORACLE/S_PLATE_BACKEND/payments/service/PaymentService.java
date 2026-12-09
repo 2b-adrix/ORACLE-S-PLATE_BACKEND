@@ -246,7 +246,9 @@ public class PaymentService {
 
         Order order = orderRepository.findById(payment.getOrderId()).orElse(null);
         if ("payment.captured".equalsIgnoreCase(eventName)) {
-            if (!"CAPTURED".equalsIgnoreCase(payment.getStatus())) {
+            if (!"CAPTURED".equalsIgnoreCase(payment.getStatus())
+                    && !"REFUNDED".equalsIgnoreCase(payment.getStatus())
+                    && !"PARTIALLY_REFUNDED".equalsIgnoreCase(payment.getStatus())) {
                 payment.setGatewayPaymentId(gatewayPaymentId);
                 payment.setStatus("CAPTURED");
                 payment.setUpdatedAt(Instant.now());
@@ -258,7 +260,8 @@ public class PaymentService {
                 }
             }
         } else if ("payment.failed".equalsIgnoreCase(eventName)) {
-            if (!"CAPTURED".equalsIgnoreCase(payment.getStatus())) {
+            if (!"CAPTURED".equalsIgnoreCase(payment.getStatus())
+                    && !"REFUNDED".equalsIgnoreCase(payment.getStatus())) {
                 payment.setStatus("FAILED");
                 payment.setUpdatedAt(Instant.now());
                 paymentRepository.save(payment);
@@ -266,6 +269,18 @@ public class PaymentService {
                     order.setPaymentStatus("FAILED");
                     orderRepository.save(order);
                 }
+            }
+        } else if ("refund.processed".equalsIgnoreCase(eventName) || "refund.failed".equalsIgnoreCase(eventName)) {
+            String gwRefundId = refundEntity.path("id").asText("");
+            if (!gwRefundId.isBlank()) {
+                refundRepository.findByPaymentIdOrderByCreatedAtDesc(payment.getId()).stream()
+                        .filter(r -> gwRefundId.equals(r.getGatewayRefundId()))
+                        .findFirst()
+                        .ifPresent(r -> {
+                            boolean processed = "refund.processed".equalsIgnoreCase(eventName);
+                            r.setStatus(processed ? "PROCESSED" : "FAILED");
+                            refundRepository.save(r);
+                        });
             }
         }
 
@@ -321,30 +336,50 @@ public class PaymentService {
                 payment.getGatewayPaymentId(), paise, request.reason()
         );
 
+        String gatewayStatus = gwRes.status() != null ? gwRes.status().trim().toUpperCase() : "PENDING";
+        if ("FAILED".equals(gatewayStatus)) {
+            Refund failedRefund = new Refund();
+            failedRefund.setPaymentId(payment.getId());
+            failedRefund.setOrderId(order.getId());
+            failedRefund.setGatewayRefundId(gwRes.gatewayRefundId());
+            failedRefund.setAmount(refundAmount);
+            failedRefund.setReason(request.reason());
+            failedRefund.setStatus("FAILED");
+            failedRefund.setInitiatedByUserId(adminId);
+            refundRepository.save(failedRefund);
+            recordTx(payment.getId(), "REFUND_FAILED", "refund:" + gwRes.gatewayRefundId(), true,
+                    "{\"refundId\":\"" + gwRes.gatewayRefundId() + "\",\"status\":\"failed\"}");
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "RAZORPAY_REFUND_FAILED",
+                    "Razorpay rejected the refund request");
+        }
+
         Refund refund = new Refund();
         refund.setPaymentId(payment.getId());
         refund.setOrderId(order.getId());
         refund.setGatewayRefundId(gwRes.gatewayRefundId());
         refund.setAmount(refundAmount);
         refund.setReason(request.reason());
-        refund.setStatus("PROCESSED");
+        refund.setStatus("PROCESSED".equals(gatewayStatus) ? "PROCESSED" : "PENDING");
         refund.setInitiatedByUserId(adminId);
         Refund savedRefund = refundRepository.save(refund);
 
-        BigDecimal totalRefunded = alreadyRefunded.add(refundAmount);
-        boolean fullRefund = totalRefunded.compareTo(payment.getAmount()) >= 0;
-        payment.setStatus(fullRefund ? "REFUNDED" : "PARTIALLY_REFUNDED");
-        payment.setUpdatedAt(Instant.now());
-        paymentRepository.save(payment);
+        if ("PROCESSED".equals(savedRefund.getStatus())) {
+            BigDecimal totalRefunded = alreadyRefunded.add(refundAmount);
+            boolean fullRefund = totalRefunded.compareTo(payment.getAmount()) >= 0;
+            payment.setStatus(fullRefund ? "REFUNDED" : "PARTIALLY_REFUNDED");
+            payment.setUpdatedAt(Instant.now());
+            paymentRepository.save(payment);
 
-        order.setPaymentStatus(fullRefund ? "REFUNDED" : "PARTIALLY_REFUNDED");
-        orderRepository.save(order);
+            order.setPaymentStatus(fullRefund ? "REFUNDED" : "PARTIALLY_REFUNDED");
+            orderRepository.save(order);
 
-        financeService.recordRefundLedger(order, savedRefund);
-        recordTx(payment.getId(), "REFUND_PROCESSED", "refund:" + gwRes.gatewayRefundId(), true,
+            financeService.recordRefundLedger(order, savedRefund);
+        }
+
+        recordTx(payment.getId(), "REFUND_" + savedRefund.getStatus(), "refund:" + gwRes.gatewayRefundId(), true,
                 "{\"refundId\":\"" + gwRes.gatewayRefundId() + "\",\"amount\":" + refundAmount + "}");
         auditService.record(adminId, "ADMIN", "INITIATE_REFUND", "REFUND", savedRefund.getId(),
-                "{\"orderId\":\"" + order.getId() + "\",\"amount\":" + refundAmount + "}", null);
+                "{\"orderId\":\"" + order.getId() + "\",\"amount\":" + refundAmount + ",\"status\":\"" + savedRefund.getStatus() + "\"}", null);
 
         outboxService.publish(
                 "PAYMENT",
@@ -352,8 +387,8 @@ public class PaymentService {
                 "PAYMENT_REFUNDED",
                 List.of(order.getUserId()),
                 List.of("ADMIN"),
-                "Refund Processed",
-                "Refund of ₹" + refundAmount + " initiated for order " + order.getOrderNumber(),
+                "Refund " + ("PROCESSED".equals(savedRefund.getStatus()) ? "Processed" : "Initiated"),
+                "Refund of ₹" + refundAmount + " for order " + order.getOrderNumber() + " (" + savedRefund.getStatus() + ")",
                 Map.of("orderId", order.getId(), "refundId", savedRefund.getId(), "amount", refundAmount)
         );
 

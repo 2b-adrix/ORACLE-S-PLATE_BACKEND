@@ -29,6 +29,14 @@ public class NotificationV1Controller {
         return ResponseEntity.ok(Map.of("registered", true));
     }
 
+    @DeleteMapping("/fcm-token")
+    public ResponseEntity<Map<String, Object>> unregisterFcmToken(
+            Authentication auth,
+            @RequestParam(required = false) String token) {
+        notificationService.unregisterFcmToken(auth.getName(), token);
+        return ResponseEntity.ok(Map.of("unregistered", true));
+    }
+
     @GetMapping
     public ResponseEntity<NotificationListResponse> listNotifications(Authentication auth) {
         return ResponseEntity.ok(notificationService.listUserNotifications(auth.getName()));

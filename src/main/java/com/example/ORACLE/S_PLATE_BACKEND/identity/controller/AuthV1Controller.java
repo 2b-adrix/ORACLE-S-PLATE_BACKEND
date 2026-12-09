@@ -1,6 +1,7 @@
 package com.example.ORACLE.S_PLATE_BACKEND.identity.controller;
 
 import com.example.ORACLE.S_PLATE_BACKEND.identity.dto.*;
+import com.example.ORACLE.S_PLATE_BACKEND.identity.service.AccountLifecycleService;
 import com.example.ORACLE.S_PLATE_BACKEND.identity.service.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -15,9 +16,12 @@ import java.util.Map;
 public class AuthV1Controller {
 
     private final AuthService authService;
+    private final AccountLifecycleService accountLifecycleService;
 
-    public AuthV1Controller(AuthService authService) {
+    public AuthV1Controller(AuthService authService,
+                            AccountLifecycleService accountLifecycleService) {
         this.authService = authService;
+        this.accountLifecycleService = accountLifecycleService;
     }
 
     @PostMapping("/register")
@@ -31,6 +35,12 @@ public class AuthV1Controller {
         return ResponseEntity.ok(authService.login(request));
     }
 
+    @PostMapping("/google")
+    public ResponseEntity<AuthResponseDto> loginWithGoogle(@Valid @RequestBody GoogleAuthRequest request,
+                                                           HttpServletRequest httpRequest) {
+        return ResponseEntity.ok(accountLifecycleService.loginWithGoogle(request, httpRequest.getRemoteAddr()));
+    }
+
     @PostMapping("/refresh")
     public ResponseEntity<AuthResponseDto> refresh(@Valid @RequestBody RefreshTokenRequest request) {
         return ResponseEntity.ok(authService.refresh(request));
@@ -41,6 +51,36 @@ public class AuthV1Controller {
                                                       Authentication auth) {
         authService.logout(auth.getName(), request);
         return ResponseEntity.ok(Map.of("message", "Logged out successfully"));
+    }
+
+    @PostMapping("/forgot-password")
+    public ResponseEntity<Map<String, String>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request,
+                                                              HttpServletRequest httpRequest) {
+        accountLifecycleService.requestPasswordReset(request.email(), httpRequest.getRemoteAddr());
+        return ResponseEntity.ok(Map.of(
+                "message",
+                "If an account exists for that email, password reset instructions have been sent."
+        ));
+    }
+
+    @PostMapping("/reset-password")
+    public ResponseEntity<Map<String, String>> resetPassword(@Valid @RequestBody ResetPasswordRequest request,
+                                                             HttpServletRequest httpRequest) {
+        accountLifecycleService.resetPassword(request, httpRequest.getRemoteAddr());
+        return ResponseEntity.ok(Map.of("message", "Password has been reset successfully. Please log in again."));
+    }
+
+    @PostMapping("/verify-email")
+    public ResponseEntity<Map<String, String>> verifyEmail(@Valid @RequestBody VerifyEmailRequest request,
+                                                           HttpServletRequest httpRequest) {
+        accountLifecycleService.verifyEmail(request.token(), httpRequest.getRemoteAddr());
+        return ResponseEntity.ok(Map.of("message", "Email address verified successfully."));
+    }
+
+    @PostMapping("/resend-verification")
+    public ResponseEntity<Map<String, String>> resendVerification(Authentication auth) {
+        accountLifecycleService.resendVerification(auth.getName());
+        return ResponseEntity.ok(Map.of("message", "Verification email sent."));
     }
 
     @PostMapping("/roles/request")

@@ -51,12 +51,23 @@ public class SecurityConfig {
                 .accessDeniedHandler(jsonAccessDeniedHandler())
             )
             .authorizeHttpRequests(auth -> auth
-                // Public Auth & Discovery
-                .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/refresh").permitAll()
+                // Public Auth, Legal Pages & Discovery
+                .requestMatchers(HttpMethod.POST,
+                        "/api/v1/auth/register",
+                        "/api/v1/auth/login",
+                        "/api/v1/auth/google",
+                        "/api/v1/auth/refresh",
+                        "/api/v1/auth/forgot-password",
+                        "/api/v1/auth/reset-password",
+                        "/api/v1/auth/verify-email"
+                ).permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/signup").permitAll()
+                .requestMatchers(HttpMethod.GET, "/account-deletion", "/legal/**").permitAll()
+                .requestMatchers(HttpMethod.POST, "/account-deletion").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/v1/cities/active").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/v1/restaurants", "/api/v1/restaurants/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/v1/menu/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/menu", "/api/menu/search", "/api/menu/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/reviews/**").permitAll()

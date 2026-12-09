@@ -36,6 +36,12 @@ public class User {
     @Column(name = "account_status", length = 32)
     private String accountStatus = "ACTIVE";
 
+    @Column(name = "email_verified", nullable = false)
+    private Boolean emailVerified = true;
+
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
+
     @Column(name = "created_at")
     private Instant createdAt = Instant.now();
 
